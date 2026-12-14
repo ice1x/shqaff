@@ -1,5 +1,15 @@
-"""shqaff — a lightweight, PostgreSQL-backed task queue for Python."""
+"""shqaff — a lightweight task queue for Python with pluggable storage
+(PostgreSQL, Redis, SQLite, in-memory)."""
 
+from shqaff.backends import (
+    InMemoryBackend,
+    RedisBackend,
+    SQLAlchemyBackend,
+    TaskBackend,
+    TaskRecord,
+    as_backend,
+    create_backend,
+)
 from shqaff.consumer import Consumer
 from shqaff.db import Base, SessionLocal, get_db, init_db
 from shqaff.event_loop import process_once, process_tasks
@@ -17,13 +27,20 @@ __all__ = [
     "__version__",
     "Base",
     "Consumer",
+    "InMemoryBackend",
+    "RedisBackend",
+    "SQLAlchemyBackend",
     "SessionLocal",
     "Task",
+    "TaskBackend",
     "TaskQueue",
+    "TaskRecord",
     "TaskRepository",
     "TaskStateMachine",
     "TaskStatus",
+    "as_backend",
     "consumer_registry",
+    "create_backend",
     "create_task",
     "get_db",
     "init_db",

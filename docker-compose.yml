@@ -17,22 +17,6 @@ services:
     working_dir: /app
     command: python main.py
 
-  test:
-    build: .
-    container_name: shqaff-test
-    environment:
-      SHAQAFF_DB_HOST: db
-      SHAQAFF_DB_PORT: 5432
-      SHAQAFF_DB_NAME: shqaff
-      SHAQAFF_DB_USER: postgres
-      SHAQAFF_DB_PASS: postgres
-    depends_on:
-      - db
-    volumes:
-      - .:/app
-    working_dir: /app
-    command: ["pytest", "tests/"]
-
   db:
     image: postgres:15
     container_name: shqaff-db

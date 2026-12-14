@@ -1,13 +1,17 @@
-from sqlalchemy.orm import Session
+from typing import Any, Optional
 
-from shqaff.models import TaskQueue
-from shqaff.repository import TaskRepository
+from shqaff.backends import TaskRecord, as_backend
 
 
 def create_task(
-    db: Session, task_name: str, consumer: str, payload: dict, max_retries: int = 3
-) -> TaskQueue:
-    return TaskRepository(db).create(
+    db: Any,
+    task_name: str,
+    consumer: str,
+    payload: Optional[dict],
+    max_retries: int = 3,
+) -> TaskRecord:
+    """Enqueue a task. ``db`` is a TaskBackend or a SQLAlchemy session."""
+    return as_backend(db).create(
         task_name=task_name,
         consumer=consumer,
         payload=payload,

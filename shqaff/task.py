@@ -1,12 +1,19 @@
 from dataclasses import dataclass, field
+from typing import Any
 
-from shqaff.models import TaskQueue
 from shqaff.fsm import TaskStateMachine
 
 
 @dataclass
 class Task:
-    task: TaskQueue
+    """Drives a task's status through the FSM.
+
+    ``task`` is anything with a ``status`` attribute: a backend-neutral
+    :class:`~shqaff.backends.TaskRecord` or a :class:`~shqaff.models.TaskQueue`
+    row.
+    """
+
+    task: Any
     fsm: TaskStateMachine = field(init=False)
 
     def __post_init__(self):
@@ -25,5 +32,5 @@ class Task:
         self.task.status = self.fsm.get_state().value
 
     @property
-    def model(self) -> TaskQueue:
+    def model(self) -> Any:
         return self.task

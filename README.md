@@ -191,7 +191,10 @@ process_once(backend, batch_size=10)
 | `memory://` | `InMemoryBackend` | Process-local, no persistence |
 
 `create_task`, `process_once` and `process_tasks` also still accept a
-SQLAlchemy `Session`, which is wrapped in a `SQLAlchemyBackend`.
+SQLAlchemy `Session`. Given a session, `create_task` returns the ORM
+`TaskQueue` row attached to it, as before (change it and `commit()`, or
+`delete()` it); given a backend, it returns a detached `TaskRecord`, which you
+persist with `backend.save(record)`.
 
 The backend API:
 

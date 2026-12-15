@@ -96,6 +96,8 @@ class InMemoryBackend(TaskBackend):
             for record in self._select(TaskStatus.PENDING):
                 if allowed is not None and record.consumer not in allowed:
                     continue
+                if record.next_attempt_at is not None and record.next_attempt_at > now:
+                    continue
                 record.status = TaskStatus.IN_PROGRESS.value
                 record.last_attempt_at = now
                 record.updated_at = now

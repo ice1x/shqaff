@@ -19,7 +19,16 @@ StatusLike = Union[TaskStatus, str]
 
 #: Fields a caller may change through :meth:`TaskBackend.update`.
 UPDATABLE_FIELDS = frozenset(
-    {"task_name", "consumer", "payload", "max_retries", "retries", "status", "error"}
+    {
+        "task_name",
+        "consumer",
+        "payload",
+        "max_retries",
+        "retries",
+        "status",
+        "error",
+        "next_attempt_at",
+    }
 )
 
 #: Fields :meth:`TaskBackend.save` writes back: the updatable ones plus the
@@ -50,6 +59,8 @@ class TaskRecord:
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
     last_attempt_at: Optional[datetime] = None
+    #: When a failed task may be claimed again (aware UTC); ``None`` = now.
+    next_attempt_at: Optional[datetime] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -142,9 +153,11 @@ class TaskBackend(ABC):
     ) -> List[TaskRecord]:
         """Atomically take up to ``batch_size`` pending tasks, oldest first.
 
-        Claimed tasks are moved to ``in_progress`` with ``last_attempt_at``
-        set. With ``consumers`` given, only tasks for those consumers are
-        taken; an empty collection claims nothing.
+        A task whose ``next_attempt_at`` lies in the future is not due yet and
+        is skipped; it keeps its place by id once it is due. Claimed tasks
+        are moved to ``in_progress`` with ``last_attempt_at`` set. With
+        ``consumers`` given, only tasks for those consumers are taken; an
+        empty collection claims nothing.
         """
 
     # -- helpers --------------------------------------------------------

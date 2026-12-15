@@ -6,7 +6,7 @@ empty backend, so the very same assertions run against the in-memory store,
 SQLite, fakeredis and, in ``tests/integration``, real PostgreSQL and Redis.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -237,3 +237,74 @@ class BackendContract:
         (again,) = backend.claim_pending(1)
         assert again.id == task.id
         assert again.retries == 1
+
+    # -- delayed retries (#19) -------------------------------------------
+    def test_next_attempt_at_roundtrips_as_aware_utc(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        assert task.next_attempt_at is None
+
+        when = datetime(2030, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
+        backend.update(task.id, next_attempt_at=when)
+        assert backend.get(task.id).next_attempt_at == when
+
+        backend.update(task.id, next_attempt_at=None)
+        assert backend.get(task.id).next_attempt_at is None
+
+    def test_claim_skips_tasks_whose_retry_is_not_due(self, backend):
+        future = datetime.now(timezone.utc) + timedelta(hours=1)
+        past = datetime.now(timezone.utc) - timedelta(seconds=1)
+        later = backend.create(task_name="later", consumer="c")
+        backend.update(later.id, next_attempt_at=future)
+        due = backend.create(task_name="due", consumer="c")
+        backend.update(due.id, next_attempt_at=past)
+        fresh = backend.create(task_name="fresh", consumer="c")
+
+        assert [t.id for t in backend.claim_pending(10)] == [due.id, fresh.id]
+        assert backend.get(later.id).status == TaskStatus.PENDING.value
+
+    def test_delayed_task_is_claimed_once_due(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        backend.update(task.id, next_attempt_at=datetime.now(timezone.utc) + timedelta(hours=1))
+        assert backend.claim_pending(10) == []
+
+        backend.update(task.id, next_attempt_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        assert [t.id for t in backend.claim_pending(10)] == [task.id]
+
+    def test_delayed_tasks_still_count_and_list_as_pending(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        backend.update(task.id, next_attempt_at=datetime.now(timezone.utc) + timedelta(hours=1))
+
+        assert backend.count(status=TaskStatus.PENDING) == 1
+        assert [t.id for t in backend.list(status=TaskStatus.PENDING)] == [task.id]
+
+    def test_due_tasks_are_claimed_in_id_order(self, backend):
+        ids = [backend.create(task_name=f"t{i}", consumer="c").id for i in range(3)]
+        past = datetime.now(timezone.utc) - timedelta(seconds=5)
+        backend.update(ids[0], next_attempt_at=past)
+
+        assert [t.id for t in backend.claim_pending(3)] == ids
+
+    def test_status_change_of_a_delayed_task_is_respected(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        backend.update(task.id, next_attempt_at=datetime.now(timezone.utc) + timedelta(hours=1))
+        backend.set_status(task.id, TaskStatus.DONE)
+        assert backend.claim_pending(10) == []
+
+        backend.update(task.id, status=TaskStatus.PENDING, next_attempt_at=None)
+        assert [t.id for t in backend.claim_pending(10)] == [task.id]
+
+    def test_deleting_a_delayed_task_removes_it_from_claims(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        backend.update(task.id, next_attempt_at=datetime.now(timezone.utc) - timedelta(seconds=1))
+        backend.delete(task.id)
+        assert backend.claim_pending(10) == []
+
+    def test_save_persists_next_attempt_at(self, backend):
+        task = backend.create(task_name="t", consumer="c")
+        (claimed,) = backend.claim_pending(1)
+        claimed.status = TaskStatus.PENDING.value
+        claimed.next_attempt_at = datetime.now(timezone.utc) + timedelta(hours=1)
+        backend.save(claimed)
+
+        assert backend.claim_pending(1) == []
+        assert backend.get(task.id).next_attempt_at == claimed.next_attempt_at

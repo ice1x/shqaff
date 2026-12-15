@@ -1,6 +1,8 @@
+import os
 from dataclasses import asdict, dataclass
 
-from shqaff.db import init_db, SessionLocal
+from shqaff.backends import create_backend
+from shqaff.config import DATABASE_URL
 from shqaff.event_loop import process_tasks
 from shqaff.registry import register_consumer
 from shqaff.consumer import Consumer
@@ -25,13 +27,13 @@ class DemoConsumer(Consumer):
 
 
 if __name__ == "__main__":
-    init_db()
+    # Any backend URL: postgresql+psycopg2://..., redis://..., sqlite://...
+    backend = create_backend(os.getenv("SHQAFF_DATABASE_URL") or DATABASE_URL)
     register_consumer(DemoConsumer)
-    db = SessionLocal()
     create_task(
-        db,
+        backend,
         task_name="demo",
         consumer="demo_task",
         payload=asdict(DemoPayload("hello", 1)),
     )
-    process_tasks(db=db, poll_interval=2)
+    process_tasks(db=backend, poll_interval=2)

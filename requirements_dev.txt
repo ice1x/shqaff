@@ -8,3 +8,5 @@ build
 twine
 faker
 hypothesis
+redis>=5.0
+fakeredis[lua]>=2.20

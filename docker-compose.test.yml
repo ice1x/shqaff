@@ -1,0 +1,56 @@
+# Self-contained test stack: throwaway PostgreSQL and Redis plus a runner that
+# executes the whole suite, the integration tests included, against them.
+#
+#   docker compose -f docker-compose.test.yml up --build \
+#       --abort-on-container-exit --exit-code-from tests
+#   docker compose -f docker-compose.test.yml down -v
+#
+# Nothing is published on host ports and no volume is kept, so it does not
+# clash with the development stack in docker-compose.yml.
+
+name: shqaff-test
+
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_DB: shqaff_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shqaff_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  tests:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # integration tests (tests/integration)
+      SHQAFF_TEST_POSTGRES_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/shqaff_test
+      SHQAFF_TEST_REDIS_URL: redis://redis:6379/0
+      # the legacy `db` fixture in tests/conftest.py reads shqaff.config
+      SHAQAFF_DB_HOST: postgres
+      SHAQAFF_DB_PORT: "5432"
+      SHAQAFF_DB_NAME: shqaff_test
+      SHAQAFF_DB_USER: postgres
+      SHAQAFF_DB_PASS: postgres
+    command: ["pytest", "tests", "-v", "-rs"]

@@ -1,14 +1,14 @@
 [project]
 name = "shqaff"
 version = "0.0.3"
-description = "A lightweight, PostgreSQL-backed task queue for Python"
+description = "A lightweight task queue for Python with pluggable storage: PostgreSQL, Redis, SQLite"
 authors = [
     { name = "ilia iakhin" }
 ]
 license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.10"
-keywords = ["task-queue", "postgresql", "sqlalchemy", "background-jobs", "fsm"]
+keywords = ["task-queue", "postgresql", "redis", "sqlalchemy", "background-jobs", "fsm"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -34,6 +34,9 @@ Repository = "https://github.com/ice1x/shqaff"
 Issues = "https://github.com/ice1x/shqaff/issues"
 
 [project.optional-dependencies]
+redis = [
+    "redis>=5.0",
+]
 dev = [
     "black",
     "flake8",
@@ -43,6 +46,8 @@ dev = [
     "twine",
     "faker",
     "hypothesis",
+    "redis>=5.0",
+    "fakeredis[lua]>=2.20",
 ]
 
 [project.scripts]
@@ -53,4 +58,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["shqaff"]
+packages = ["shqaff", "shqaff.backends"]
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: needs real PostgreSQL and Redis (see docker-compose.test.yml)",
+]

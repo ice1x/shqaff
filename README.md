@@ -5,11 +5,14 @@
 [![Tests](https://github.com/ice1x/shqaff/actions/workflows/tests.yml/badge.svg)](https://github.com/ice1x/shqaff/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/ice1x/shqaff/blob/main/LICENSE)
 
-A lightweight, PostgreSQL-backed task queue for Python. Uses SQLAlchemy for storage and a finite state machine for reliable task lifecycle management.
+A lightweight task queue for Python with pluggable storage — PostgreSQL, Redis, SQLite or in-memory — behind one backend-agnostic API, and a finite state machine for reliable task lifecycle management.
 
 ## Features
 
-- PostgreSQL-backed persistence with row-level locking (`SELECT ... FOR UPDATE SKIP LOCKED`)
+- Storage-agnostic `TaskBackend` layer; pick the store with a URL
+- PostgreSQL backend with row-level locking (`SELECT ... FOR UPDATE SKIP LOCKED`)
+- Redis backend with an atomic Lua claim script (`pip install shqaff[redis]`)
+- Atomic claiming: concurrent workers never run the same task twice
 - Finite state machine for task transitions: `pending -> in_progress -> done | failed`
 - Configurable retry logic with max retry limits
 - Simple consumer registration pattern
@@ -19,6 +22,12 @@ A lightweight, PostgreSQL-backed task queue for Python. Uses SQLAlchemy for stor
 
 ```bash
 pip install shqaff
+```
+
+For the Redis backend:
+
+```bash
+pip install "shqaff[redis]"
 ```
 
 For development:
@@ -156,9 +165,62 @@ if __name__ == "__main__":
     process_tasks(db=db, poll_interval=2)
 ```
 
-## Repository Layer
+## Storage Backends
 
-`TaskRepository` is a thin, engine-agnostic CRUD layer over the task model. It
+Everything above storage (producer, event loop, CLI) talks to the abstract
+`TaskBackend` and works with plain `TaskRecord` values. Choose an
+implementation by URL:
+
+```python
+from shqaff import create_backend, create_task, process_once
+
+backend = create_backend("postgresql+psycopg2://postgres:postgres@localhost/shqaff")
+# backend = create_backend("redis://localhost:6379/0", prefix="jobs")
+# backend = create_backend("sqlite:///tasks.sqlite")
+# backend = create_backend("memory://")
+
+create_task(backend, task_name="welcome", consumer="send_email", payload={"to": "a@b.c"})
+process_once(backend, batch_size=10)
+```
+
+| URL scheme | Backend | Notes |
+|---|---|---|
+| `postgresql+psycopg2://` (any SQLAlchemy URL) | `SQLAlchemyBackend` | Claims with `FOR UPDATE SKIP LOCKED` |
+| `sqlite://` | `SQLAlchemyBackend` | Single process; good for tests |
+| `redis://`, `rediss://`, `unix://` | `RedisBackend` | Atomic Lua claim; single node, not Redis Cluster |
+| `memory://` | `InMemoryBackend` | Process-local, no persistence |
+
+`create_task`, `process_once` and `process_tasks` also still accept a
+SQLAlchemy `Session`, which is wrapped in a `SQLAlchemyBackend`.
+
+The backend API:
+
+```python
+task = backend.create(task_name="t", consumer="c", payload={"a": 1}, max_retries=3)
+backend.get(task.id)
+backend.list(status=TaskStatus.PENDING, limit=20, offset=0)
+backend.count(status=TaskStatus.PENDING)
+backend.update(task.id, payload={"a": 2})
+backend.set_status(task.id, TaskStatus.DONE)
+backend.delete(task.id)
+
+# worker side: atomically move up to N pending tasks to in_progress
+for record in backend.claim_pending(10, consumers=["send_email"]):
+    record.status = "done"
+    backend.save(record)
+```
+
+Redis keys live under the backend's `prefix` (default `shqaff`):
+`<prefix>:task:<id>` hashes, plus `<prefix>:ids` and `<prefix>:status:<status>`
+sorted sets scored by id, which keep claiming FIFO.
+
+To add a store, subclass `TaskBackend` and implement `create`, `get`, `list`,
+`count`, `_write`, `delete` and `claim_pending`; run it through the shared
+contract in `tests/contract.py`.
+
+## Repository Layer (SQLAlchemy)
+
+`TaskRepository` is the ORM-level CRUD layer that `SQLAlchemyBackend` is built on; it returns `TaskQueue` rows. It
 holds no connection of its own — it operates on the `Session` you pass in, so it
 works identically against PostgreSQL in production and SQLite in tests:
 
@@ -188,7 +250,8 @@ shqaff update 1 --status done
 shqaff delete 1
 ```
 
-The database URL is resolved from the `--database-url` option, the
+Any backend URL works (`--database-url redis://localhost:6379/0 --redis-prefix jobs`).
+The URL is resolved from the `--database-url` (alias `--backend-url`) option, the
 `SHQAFF_DATABASE_URL` environment variable, or the `SHAQAFF_DB_*` configuration
 variables, in that order.
 
@@ -202,7 +265,7 @@ pending ──start()──> in_progress ──succeed()──> done
                           └──fail()──> failed
 ```
 
-- **pending**: Task is queued, waiting to be picked up
+- **pending**: Task is queued, waiting to be picked up (`claim_pending` performs `start()` atomically in storage)
 - **in_progress**: A consumer is currently executing the task
 - **done**: Task completed successfully
 - **failed**: Task exceeded max retries and is permanently failed
@@ -228,27 +291,37 @@ Run the full stack with Docker Compose:
 ```bash
 docker compose up -d db       # Start PostgreSQL
 docker compose up shqaff      # Run the demo app
-docker compose run test       # Run the test suite
 ```
+
+`main.py` reads `SHQAFF_DATABASE_URL`, so the demo runs on Redis too.
 
 ## Testing
 
-The suite spans unit, integration, fuzz (Hypothesis) and end-to-end layers.
-The repository, CLI and lifecycle tests run against in-memory SQLite and need no
-PostgreSQL; the legacy DB-backed tests (`test_smoke`, `test_event_loop`,
-`test_retry_logic`, `test_fail_after_max_retries`) require a running instance.
+The suite spans unit, contract, fuzz (Hypothesis), end-to-end and integration
+layers. One behavioural contract (`tests/contract.py`) runs against every
+backend: in-memory, SQLite and fakeredis in the unit run, real PostgreSQL and
+Redis in the integration run (`tests/integration/`, which also covers
+concurrent workers and the CLI).
 
 ```bash
 pip install -e ".[dev]"
 
-# Runs everywhere, no database required:
-pytest tests/test_repository.py tests/test_repository_fuzz.py \
-       tests/test_cli.py tests/test_e2e.py tests/test_package.py \
-       tests/test_task_fsm.py tests/test_invalid_fsm_transition.py
-
-# Full suite (needs a running PostgreSQL instance):
-pytest tests/
+# Unit run, no services needed (PostgreSQL/Redis integration tests skip):
+pytest tests/ --ignore tests/test_smoke.py --ignore tests/test_event_loop.py \
+       --ignore tests/test_retry_logic.py --ignore tests/test_fail_after_max_retries.py
 ```
+
+The full suite runs in its own Docker Compose stack, with throwaway PostgreSQL
+and Redis and no host ports published:
+
+```bash
+docker compose -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from tests
+docker compose -f docker-compose.test.yml down -v
+```
+
+To point the integration tests at servers of your own, set
+`SHQAFF_TEST_POSTGRES_URL` and `SHQAFF_TEST_REDIS_URL` (the PostgreSQL table is
+truncated before each test).
 
 ## License
 

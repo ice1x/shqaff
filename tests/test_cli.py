@@ -121,3 +121,14 @@ def test_version_flag(capsys):
     assert exc.value.code == 0
     out = capsys.readouterr().out
     assert "shqaff" in out
+
+
+def test_redis_prefix_is_ignored_for_sql_urls(db_url, capsys):
+    code, out, _ = run(db_url, "--redis-prefix", "jobs", "list", capsys=capsys)
+    assert code == 0 and json.loads(out) == []
+
+
+def test_backend_url_alias(db_url, capsys):
+    code = main(["--backend-url", db_url, "list"])
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == []

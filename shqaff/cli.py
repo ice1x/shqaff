@@ -6,15 +6,11 @@ import argparse
 import json
 import os
 import sys
-from typing import Any, Optional, Sequence
-
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from typing import Any, Dict, Optional, Sequence
 
 from shqaff import __version__
+from shqaff.backends import TaskBackend, TaskRecord, create_backend, is_redis_url
 from shqaff.config import DATABASE_URL
-from shqaff.models import Base, TaskQueue
-from shqaff.repository import TaskRepository
 from shqaff.status import TaskStatus
 
 
@@ -22,13 +18,15 @@ def _resolve_database_url(cli_value: Optional[str]) -> str:
     return cli_value or os.getenv("SHQAFF_DATABASE_URL") or DATABASE_URL
 
 
-def _make_session(database_url: str) -> Session:
-    engine = create_engine(database_url)
-    Base.metadata.create_all(bind=engine)
-    return sessionmaker(bind=engine)()
+def _make_backend(database_url: str, prefix: Optional[str]) -> TaskBackend:
+    # The key prefix only means something to Redis; SQL engines reject it.
+    kwargs: Dict[str, Any] = {}
+    if prefix and is_redis_url(database_url):
+        kwargs["prefix"] = prefix
+    return create_backend(database_url, **kwargs)
 
 
-def _task_to_dict(task: TaskQueue) -> dict:
+def _task_to_dict(task: TaskRecord) -> dict:
     return {
         "id": task.id,
         "task_name": task.task_name,
@@ -65,12 +63,22 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"shqaff {__version__}")
     parser.add_argument(
         "--database-url",
+        "--backend-url",
+        dest="database_url",
         default=None,
-        help="SQLAlchemy database URL (defaults to $SHQAFF_DATABASE_URL or config).",
+        help=(
+            "Storage URL: a SQLAlchemy URL (postgresql+psycopg2://, sqlite://) "
+            "or redis:// (defaults to $SHQAFF_DATABASE_URL or config)."
+        ),
+    )
+    parser.add_argument(
+        "--redis-prefix",
+        default=None,
+        help="Key prefix for the Redis backend (default: shqaff).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("init-db", help="Create the task_queue table.")
+    sub.add_parser("init-db", help="Prepare storage (create the task_queue table).")
 
     p_create = sub.add_parser("create", help="Enqueue a new task.")
     p_create.add_argument("--task-name", required=True)
@@ -113,15 +121,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     database_url = _resolve_database_url(args.database_url)
 
-    if args.command == "init-db":
-        engine = create_engine(database_url)
-        Base.metadata.create_all(bind=engine)
-        out.write("Database initialized.\n")
-        return 0
-
-    session = _make_session(database_url)
-    repo = TaskRepository(session)
+    repo = _make_backend(database_url, args.redis_prefix)
     try:
+        if args.command == "init-db":
+            out.write("Database initialized.\n")
+            return 0
+
         if args.command == "create":
             payload = _parse_payload(args.payload)
             task = repo.create(
@@ -134,11 +139,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         if args.command == "get":
-            task = repo.get(args.id)
-            if task is None:
+            found = repo.get(args.id)
+            if found is None:
                 err.write(f"Task {args.id} not found.\n")
                 return 1
-            _emit(_task_to_dict(task), out)
+            _emit(_task_to_dict(found), out)
             return 0
 
         if args.command == "list":
@@ -163,11 +168,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not fields:
                 err.write("Nothing to update: provide at least one field.\n")
                 return 2
-            task = repo.update(args.id, **fields)
-            if task is None:
+            updated = repo.update(args.id, **fields)
+            if updated is None:
                 err.write(f"Task {args.id} not found.\n")
                 return 1
-            _emit(_task_to_dict(task), out)
+            _emit(_task_to_dict(updated), out)
             return 0
 
         if args.command == "delete":
@@ -180,7 +185,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         err.write(f"Error: {exc}\n")
         return 2
     finally:
-        session.close()
+        repo.close()
 
     return 0  # pragma: no cover - argparse guarantees a known command
 

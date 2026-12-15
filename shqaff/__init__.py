@@ -10,9 +10,9 @@ from shqaff.backends import (
     as_backend,
     create_backend,
 )
-from shqaff.consumer import Consumer
+from shqaff.consumer import Consumer, TaskContext
 from shqaff.db import Base, SessionLocal, get_db, init_db
-from shqaff.event_loop import process_once, process_tasks
+from shqaff.event_loop import backoff_delay, process_once, process_tasks
 from shqaff.fsm import TaskStateMachine
 from shqaff.models import TaskQueue
 from shqaff.producer import create_task
@@ -33,12 +33,14 @@ __all__ = [
     "SessionLocal",
     "Task",
     "TaskBackend",
+    "TaskContext",
     "TaskQueue",
     "TaskRecord",
     "TaskRepository",
     "TaskStateMachine",
     "TaskStatus",
     "as_backend",
+    "backoff_delay",
     "consumer_registry",
     "create_backend",
     "create_task",

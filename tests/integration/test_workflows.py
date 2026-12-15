@@ -59,7 +59,7 @@ def test_order_pipeline_with_retries_and_permanent_failure(backend, faker):
     export = create_task(backend, "csv", "export", {"day": faker.date()}, max_retries=2)
 
     rounds = 0
-    while process_once(backend, batch_size=4):
+    while process_once(backend, batch_size=4, retry_delay=0):
         rounds += 1
         assert rounds < 20, "queue did not drain"
 

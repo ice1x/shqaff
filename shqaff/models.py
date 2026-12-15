@@ -20,3 +20,5 @@ class TaskQueue(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, onupdate=func.now())
     last_attempt_at = Column(DateTime)
+    # When a failed task may run again (naive UTC); NULL = as soon as possible.
+    next_attempt_at = Column(DateTime, nullable=True)

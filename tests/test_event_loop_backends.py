@@ -59,16 +59,16 @@ def test_failure_requeues_until_max_retries(backend):
     register_consumer(Boom)
     task = create_task(backend, task_name="j", consumer="boom", payload={}, max_retries=2)
 
-    process_once(backend)
+    process_once(backend, retry_delay=0)
     first = backend.get(task.id)
     assert (first.status, first.retries) == (TaskStatus.PENDING.value, 1)
     assert "kaboom" in first.error
 
-    process_once(backend)
+    process_once(backend, retry_delay=0)
     final = backend.get(task.id)
     assert (final.status, final.retries) == (TaskStatus.FAILED.value, 2)
 
-    assert process_once(backend) == 0
+    assert process_once(backend, retry_delay=0) == 0
 
 
 def test_tasks_for_unregistered_consumers_are_left_pending(backend):

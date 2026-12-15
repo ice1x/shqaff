@@ -6,12 +6,17 @@ Key layout (``<p>`` is the backend's ``prefix``):
 * ``<p>:task:<id>``        -- hash with the task's fields
 * ``<p>:ids``              -- sorted set of every id (score = id)
 * ``<p>:status:<status>``  -- sorted set of ids per status (score = id)
+* ``<p>:ready``            -- pending ids that may run now (score = id)
+* ``<p>:delayed``          -- pending ids waiting for a retry
+                             (score = ``next_attempt_at`` as epoch seconds)
 
 Sorted sets scored by id give FIFO order, cheap ``count`` (ZCARD) and paging
-(ZRANGE). Claiming runs as one Lua script, so it is atomic across any number of
-workers. The script touches keys it builds from the prefix, which a Redis
-Cluster does not allow across slots: use a single Redis node (or a primary with
-replicas) for a queue.
+(ZRANGE). Every pending task is in ``status:pending`` and in exactly one of
+``ready`` and ``delayed``. Claiming runs as one Lua script, so it is atomic
+across any number of workers: it first moves due ids from ``delayed`` to
+``ready``, then takes the oldest ready ids. The script touches keys it
+builds from the prefix, which Redis Cluster does not allow across slots: use a
+single Redis node (or a primary with replicas) for a queue.
 
 The ``redis`` package is an optional dependency: ``pip install shqaff[redis]``.
 """
@@ -29,19 +34,26 @@ if TYPE_CHECKING:  # pragma: no cover
     from redis import Redis
 
 _INT_FIELDS = ("retries", "max_retries")
-_DATETIME_FIELDS = ("created_at", "updated_at", "last_attempt_at")
+_DATETIME_FIELDS = ("created_at", "updated_at", "last_attempt_at", "next_attempt_at")
 
-# KEYS[1] = pending set, KEYS[2] = in_progress set
-# ARGV[1] = batch size, ARGV[2] = timestamp, ARGV[3] = task key prefix,
-# ARGV[4] = "1" to filter by consumer, ARGV[5..] = allowed consumers
+# KEYS[1] = ready, KEYS[2] = delayed, KEYS[3] = status:pending,
+# KEYS[4] = status:in_progress
+# ARGV[1] = batch size, ARGV[2] = ISO timestamp, ARGV[3] = task key prefix,
+# ARGV[4] = now as epoch seconds, ARGV[5] = "1" to filter by consumer,
+# ARGV[6..] = allowed consumers
 _CLAIM_SCRIPT = """
 local batch = tonumber(ARGV[1])
 local now = ARGV[2]
 local task_prefix = ARGV[3]
+local due = redis.call('ZRANGEBYSCORE', KEYS[2], '-inf', ARGV[4])
+for _, id in ipairs(due) do
+  redis.call('ZREM', KEYS[2], id)
+  redis.call('ZADD', KEYS[1], tonumber(id), id)
+end
 local allowed = nil
-if ARGV[4] == '1' then
+if ARGV[5] == '1' then
   allowed = {}
-  for i = 5, #ARGV do allowed[ARGV[i]] = true end
+  for i = 6, #ARGV do allowed[ARGV[i]] = true end
 end
 local claimed = {}
 local start = 0
@@ -64,7 +76,8 @@ while #claimed < batch do
 end
 for _, id in ipairs(claimed) do
   redis.call('ZREM', KEYS[1], id)
-  redis.call('ZADD', KEYS[2], tonumber(id), id)
+  redis.call('ZREM', KEYS[3], id)
+  redis.call('ZADD', KEYS[4], tonumber(id), id)
   redis.call('HSET', task_prefix .. id,
     'status', 'in_progress', 'last_attempt_at', now, 'updated_at', now)
 end
@@ -149,6 +162,36 @@ class RedisBackend(TaskBackend):
     def _ids_key(self) -> str:
         return f"{self.prefix}:ids"
 
+    @property
+    def _ready_key(self) -> str:
+        return f"{self.prefix}:ready"
+
+    @property
+    def _delayed_key(self) -> str:
+        return f"{self.prefix}:delayed"
+
+    def _index(
+        self,
+        pipe: Any,
+        task_id: int,
+        old_status: Optional[str],
+        status: str,
+        next_attempt_at: Optional[datetime],
+    ) -> None:
+        """Queue commands that file ``task_id`` under its status and readiness."""
+        member = str(task_id)
+        if old_status is not None and old_status != status:
+            pipe.zrem(self._status_key(old_status), member)
+        pipe.zadd(self._status_key(status), {member: task_id})
+        pipe.zrem(self._ready_key, member)
+        pipe.zrem(self._delayed_key, member)
+        if status != TaskStatus.PENDING.value:
+            return
+        if next_attempt_at is not None and next_attempt_at > _now():
+            pipe.zadd(self._delayed_key, {member: next_attempt_at.timestamp()})
+        else:
+            pipe.zadd(self._ready_key, {member: task_id})
+
     # -- lifecycle ------------------------------------------------------
     def init(self) -> None:
         self.client.ping()
@@ -182,9 +225,8 @@ class RedisBackend(TaskBackend):
 
         pipe = self.client.pipeline(transaction=True)
         pipe.hset(self._task_key(task_id), mapping=mapping)  # type: ignore[arg-type]
-        member = {str(task_id): task_id}
-        pipe.zadd(self._ids_key, member)
-        pipe.zadd(self._status_key(record.status), member)
+        pipe.zadd(self._ids_key, {str(task_id): task_id})
+        self._index(pipe, task_id, None, record.status, None)
         pipe.execute()
         return record.copy()
 
@@ -231,16 +273,18 @@ class RedisBackend(TaskBackend):
             if not pipe.exists(key):
                 return
             found[0] = True
-            old_status = _text(pipe.hget(key, "status"))
+            old_status, old_next = (_text(v) for v in pipe.hmget(key, "status", "next_attempt_at"))
+            status = fields.get("status") or old_status
+            if "next_attempt_at" in fields:
+                next_attempt_at = fields["next_attempt_at"]
+            else:
+                next_attempt_at = datetime.fromisoformat(old_next) if old_next else None
             pipe.multi()
             if mapping:
                 pipe.hset(key, mapping=mapping)
             if removed:
                 pipe.hdel(key, *removed)
-            new_status = fields.get("status")
-            if new_status is not None and new_status != old_status:
-                pipe.zrem(self._status_key(old_status), task_id)
-                pipe.zadd(self._status_key(new_status), {str(task_id): task_id})
+            self._index(pipe, task_id, old_status, status, next_attempt_at)
 
         self.client.transaction(tx, key)
         return self.get(task_id) if found[0] else None
@@ -256,8 +300,9 @@ class RedisBackend(TaskBackend):
             status = _text(pipe.hget(key, "status"))
             pipe.multi()
             pipe.delete(key)
-            pipe.zrem(self._ids_key, task_id)
-            pipe.zrem(self._status_key(status), task_id)
+            indexes = (self._ids_key, self._status_key(status), self._ready_key, self._delayed_key)
+            for index in indexes:
+                pipe.zrem(index, task_id)
 
         self.client.transaction(tx, key)
         return found[0]
@@ -269,15 +314,19 @@ class RedisBackend(TaskBackend):
         allowed = list(consumers) if consumers is not None else None
         if batch_size <= 0 or allowed == []:
             return []
+        now = _now()
         args: List[Any] = [
             batch_size,
-            _now().isoformat(),
+            now.isoformat(),
             f"{self.prefix}:task:",
+            repr(now.timestamp()),
             "1" if allowed is not None else "0",
             *(allowed or []),
         ]
         ids = self._claim(
             keys=[
+                self._ready_key,
+                self._delayed_key,
                 self._status_key(TaskStatus.PENDING.value),
                 self._status_key(TaskStatus.IN_PROGRESS.value),
             ],

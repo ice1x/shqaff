@@ -5,14 +5,28 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, or_
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from shqaff.backends.base import StatusLike, TaskBackend, TaskRecord
-from shqaff.models import Base, TaskQueue
+from shqaff.models import TaskQueue
 from shqaff.repository import TaskRepository
+from shqaff.schema import ensure_schema
 from shqaff.status import TaskStatus
+
+
+def _to_naive_utc(value: Optional[datetime]) -> Optional[datetime]:
+    """Columns are ``TIMESTAMP`` without a zone: store UTC, zone stripped."""
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=timezone.utc)
 
 
 def to_record(row: Any) -> TaskRecord:
@@ -29,6 +43,7 @@ def to_record(row: Any) -> TaskRecord:
         created_at=row.created_at,
         updated_at=row.updated_at,
         last_attempt_at=row.last_attempt_at,
+        next_attempt_at=_as_utc(row.next_attempt_at),
     ).copy()
 
 
@@ -53,7 +68,7 @@ class SQLAlchemyBackend(TaskBackend):
         return cls(sessionmaker(bind=engine)(), engine=engine)
 
     def init(self) -> None:
-        Base.metadata.create_all(bind=self.session.get_bind())
+        ensure_schema(self.session.get_bind())
 
     def close(self) -> None:
         self.session.close()
@@ -99,6 +114,8 @@ class SQLAlchemyBackend(TaskBackend):
         row: Any = self._repo.get(task_id)
         if row is None:
             return None
+        if "next_attempt_at" in fields:
+            fields = {**fields, "next_attempt_at": _to_naive_utc(fields["next_attempt_at"])}
         for key, value in fields.items():
             setattr(row, key, value)
         self.session.commit()
@@ -115,8 +132,13 @@ class SQLAlchemyBackend(TaskBackend):
         if batch_size <= 0 or allowed == []:
             return []
 
+        now = datetime.now(timezone.utc)
         query = self.session.query(TaskQueue).filter(
-            TaskQueue.status == TaskStatus.PENDING.value
+            TaskQueue.status == TaskStatus.PENDING.value,
+            or_(
+                TaskQueue.next_attempt_at.is_(None),
+                TaskQueue.next_attempt_at <= _to_naive_utc(now),
+            ),
         )
         if allowed is not None:
             query = query.filter(TaskQueue.consumer.in_(allowed))
@@ -126,7 +148,6 @@ class SQLAlchemyBackend(TaskBackend):
             .with_for_update(skip_locked=True)
         )
 
-        now = datetime.now(timezone.utc)
         try:
             rows: List[Any] = query.all()
             for row in rows:

@@ -9,11 +9,6 @@ A lightweight task queue for Python with pluggable storage — PostgreSQL, Redis
 SQLite or in-memory — behind one backend-agnostic API, and a finite state
 machine for reliable task lifecycle management.
 
-> **Unreleased:** the storage backends, Redis support, retry backoff and task
-> context described here are on `main` and not yet on PyPI, where the latest
-> release (0.0.3) is PostgreSQL-only. To use them now, install from GitHub:
-> `pip install "shqaff[redis] @ git+https://github.com/ice1x/shqaff"`.
-
 ## Features
 
 - Storage-agnostic `TaskBackend` layer; pick the store with a URL
@@ -272,7 +267,7 @@ with `shqaff update <id> --status pending`.
 
 ## Upgrading from 0.0.3
 
-The next release adds a nullable `next_attempt_at` column to `task_queue`.
+0.1.0 adds a nullable `next_attempt_at` column to `task_queue`.
 `init_db()`, `create_backend(url)`, `backend.init()` and `shqaff init-db` add it
 to an existing table (`ALTER TABLE ... ADD COLUMN`); existing rows keep
 working. Run one of them once after upgrading, before workers start.

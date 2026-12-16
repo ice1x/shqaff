@@ -48,6 +48,7 @@ dev = [
     "hypothesis",
     "redis>=5.0",
     "fakeredis[lua]>=2.20",
+    "pyyaml",
 ]
 
 [project.scripts]

@@ -9,5 +9,6 @@ RUN pip install --no-cache-dir -r requirements_dev.txt
 COPY pyproject.toml README.md LICENSE ./
 COPY shqaff/ shqaff/
 COPY tests/ tests/
+COPY .github/workflows/ .github/workflows/
 
 CMD ["pytest", "tests", "-v"]

@@ -59,7 +59,7 @@ def pg_engine(postgres_url):
 def pg_factory(pg_engine):
     """Make PostgreSQL backends on an emptied table, one session each."""
     with pg_engine.begin() as conn:
-        conn.execute(text("TRUNCATE task_queue RESTART IDENTITY"))
+        conn.execute(text("TRUNCATE task_queue, task_schedule RESTART IDENTITY"))
     made = []
 
     def make():

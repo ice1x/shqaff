@@ -6,11 +6,13 @@ import argparse
 import json
 import os
 import sys
+from datetime import datetime
 from typing import Any, Dict, Optional, Sequence
 
 from shqaff import __version__
 from shqaff.backends import TaskBackend, TaskRecord, create_backend, is_redis_url
 from shqaff.config import DATABASE_URL
+from shqaff.scheduler import Schedule, create_scheduler
 from shqaff.status import TaskStatus
 
 
@@ -37,6 +39,23 @@ def _task_to_dict(task: TaskRecord) -> dict:
         "max_retries": task.max_retries,
         "error": task.error,
     }
+
+
+def _schedule_to_dict(sched: Schedule) -> dict:
+    data = sched.to_dict()
+    for key in ("next_run_at", "last_enqueued_at"):
+        if data[key] is not None:
+            data[key] = data[key].isoformat()
+    return data
+
+
+def _parse_start_at(raw: Optional[str]) -> Optional[datetime]:
+    if raw is None:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"--start-at is not an ISO 8601 datetime: {raw!r}") from exc
 
 
 def _parse_payload(raw: Optional[str]) -> Optional[dict]:
@@ -109,7 +128,78 @@ def build_parser() -> argparse.ArgumentParser:
     p_delete = sub.add_parser("delete", help="Delete a task by id.")
     p_delete.add_argument("id", type=int)
 
+    p_sched = sub.add_parser("schedule", help="Manage periodic schedules.")
+    sched_sub = p_sched.add_subparsers(dest="schedule_command", required=True)
+    p_add = sched_sub.add_parser(
+        "add", help="Create or update a schedule that enqueues a task every interval."
+    )
+    p_add.add_argument("name")
+    p_add.add_argument("--task-name", required=True)
+    p_add.add_argument("--consumer", required=True)
+    p_add.add_argument("--every", type=float, required=True, help="Interval in seconds.")
+    p_add.add_argument("--payload", default=None, help="JSON object payload.")
+    p_add.add_argument("--max-retries", type=int, default=3)
+    p_add.add_argument(
+        "--start-at",
+        default=None,
+        help="First run, ISO 8601 (naive = UTC). Default: now for a new schedule.",
+    )
+    p_add.add_argument("--paused", action="store_true", help="Create it paused.")
+    sched_sub.add_parser("list", help="List schedules.")
+    for action, text in (
+        ("get", "Show a schedule."),
+        ("delete", "Delete a schedule."),
+        ("pause", "Stop enqueueing for a schedule."),
+        ("resume", "Enqueue for a paused schedule again."),
+    ):
+        sched_sub.add_parser(action, help=text).add_argument("name")
+
+    p_run = sub.add_parser(
+        "scheduler", help="Run the scheduler: enqueue due scheduled tasks."
+    )
+    p_run.add_argument(
+        "--tick", type=float, default=1.0, help="Seconds between checks (default 1)."
+    )
+    p_run.add_argument("--once", action="store_true", help="Check once and exit.")
+
     return parser
+
+
+def _schedule_command(repo: TaskBackend, args: Any, out: Any, err: Any) -> int:
+    scheduler = create_scheduler(repo)
+    action = args.schedule_command
+    if action == "add":
+        sched = scheduler.add(
+            args.name,
+            task_name=args.task_name,
+            consumer=args.consumer,
+            every=args.every,
+            payload=_parse_payload(args.payload),
+            max_retries=args.max_retries,
+            start_at=_parse_start_at(args.start_at),
+            enabled=False if args.paused else None,
+        )
+        _emit(_schedule_to_dict(sched), out)
+        return 0
+    if action == "list":
+        _emit([_schedule_to_dict(s) for s in scheduler.list()], out)
+        return 0
+    if action == "delete":
+        if scheduler.delete(args.name):
+            out.write(f"Deleted schedule {args.name}.\n")
+            return 0
+        err.write(f"Schedule {args.name} not found.\n")
+        return 1
+    found = {
+        "get": scheduler.get,
+        "pause": scheduler.pause,
+        "resume": scheduler.resume,
+    }[action](args.name)
+    if found is None:
+        err.write(f"Schedule {args.name} not found.\n")
+        return 1
+    _emit(_schedule_to_dict(found), out)
+    return 0
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -173,6 +263,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 err.write(f"Task {args.id} not found.\n")
                 return 1
             _emit(_task_to_dict(updated), out)
+            return 0
+
+        if args.command == "schedule":
+            return _schedule_command(repo, args, out, err)
+
+        if args.command == "scheduler":
+            scheduler = create_scheduler(repo)
+            try:
+                count = scheduler.run(tick=args.tick, max_ticks=1 if args.once else None)
+            except KeyboardInterrupt:  # pragma: no cover - interactive
+                return 0
+            out.write(f"Enqueued {count} task(s).\n")
             return 0
 
         if args.command == "delete":

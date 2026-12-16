@@ -1,6 +1,6 @@
 [project]
 name = "shqaff"
-version = "0.0.3"
+version = "0.1.0"
 description = "A lightweight task queue for Python with pluggable storage: PostgreSQL, Redis, SQLite"
 authors = [
     { name = "ice1x" }

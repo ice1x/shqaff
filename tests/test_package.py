@@ -24,3 +24,18 @@ def test_key_symbols_present():
         process_once,
         register_consumer,
     )
+
+
+def test_version_matches_pyproject():
+    import re
+    from pathlib import Path
+
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    match = re.search(r'^version = "([^"]+)"', pyproject.read_text(), re.M)
+    assert match, "no version in pyproject.toml"
+    declared = match.group(1)
+    assert shqaff.__version__ == declared
+
+
+def test_version_is_0_1_0():
+    assert shqaff.__version__ == "0.1.0"

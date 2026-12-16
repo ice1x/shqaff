@@ -1,5 +1,5 @@
 """shqaff — a lightweight task queue for Python with pluggable storage
-(PostgreSQL, Redis, SQLite, in-memory)."""
+(PostgreSQL, Redis, SQLite, in-memory) and periodic scheduling."""
 
 from shqaff.backends import (
     InMemoryBackend,
@@ -18,6 +18,7 @@ from shqaff.models import TaskQueue
 from shqaff.producer import create_task
 from shqaff.registry import consumer_registry, register_consumer
 from shqaff.repository import TaskRepository
+from shqaff.scheduler import Schedule, Scheduler, create_scheduler, run_scheduler
 from shqaff.status import TaskStatus
 from shqaff.task import Task
 
@@ -30,6 +31,8 @@ __all__ = [
     "InMemoryBackend",
     "RedisBackend",
     "SQLAlchemyBackend",
+    "Schedule",
+    "Scheduler",
     "SessionLocal",
     "Task",
     "TaskBackend",
@@ -43,10 +46,12 @@ __all__ = [
     "backoff_delay",
     "consumer_registry",
     "create_backend",
+    "create_scheduler",
     "create_task",
     "get_db",
     "init_db",
     "process_once",
     "process_tasks",
     "register_consumer",
+    "run_scheduler",
 ]

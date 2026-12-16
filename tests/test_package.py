@@ -39,3 +39,16 @@ def test_version_matches_pyproject():
 
 def test_version_is_0_1_0():
     assert shqaff.__version__ == "0.1.0"
+
+
+def test_scheduler_api_is_exported():
+    from shqaff import Schedule, Scheduler, create_scheduler, run_scheduler  # noqa: F401
+
+
+def test_wheel_includes_the_scheduler_package():
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    packages = re.search(r"^packages = \[(.*)\]", text, re.M).group(1)
+    assert '"shqaff.scheduler"' in packages

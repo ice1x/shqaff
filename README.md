@@ -18,6 +18,7 @@ machine for reliable task lifecycle management.
 - FIFO: tasks are claimed oldest first
 - Retries with exponential backoff and a max retry limit
 - Optional task context for consumers (id, name, attempt number)
+- Periodic tasks: an opt-in scheduler that enqueues a task every interval
 - Finite state machine for task transitions: `pending -> in_progress -> done | failed`
 - Minimal dependencies: SQLAlchemy, psycopg2, transitions (plus `redis`, optional)
 
@@ -265,12 +266,60 @@ Failures are logged as warnings on the `shqaff` logger.
 running it; nothing puts it back to `pending` automatically. Reset such tasks
 with `shqaff update <id> --status pending`.
 
+## Periodic Tasks
+
+The scheduler enqueues a task every interval. It only enqueues: workers run
+the tasks as usual. Schedules live in the same store as the tasks (the
+`task_schedule` table, or Redis keys under the backend's prefix) and work on
+every backend.
+
+```python
+from datetime import datetime, timedelta, timezone
+
+from shqaff import create_backend, create_scheduler
+
+backend = create_backend("postgresql+psycopg2://postgres:postgres@localhost:5432/shqaff")
+scheduler = create_scheduler(backend)
+
+scheduler.add(
+    "radar-etl",                       # unique name
+    task_name="radar_etl",
+    consumer="radar_etl",
+    every=timedelta(days=1),           # or seconds: 86400
+    payload={"source": "reviews"},
+    start_at=datetime(2026, 1, 1, 3, 0, tzinfo=timezone.utc),  # default: now
+)
+
+scheduler.run(tick=1.0)                # check once a second, until stopped
+```
+
+- **Re-declaring is safe.** `add` with an existing name updates the
+  definition but keeps the next run and the paused state, unless you pass
+  `start_at` or `enabled`. An app can declare its schedules at every start.
+- **Missed runs are coalesced.** After downtime one task is enqueued, not one
+  per missed period, and the schedule keeps its phase: a daily schedule that
+  started at 03:00 next runs at 03:00 again.
+- **Several schedulers can run at once.** Each due run is enqueued exactly
+  once. The new task and the schedule's next run are written in one atomic
+  step: a transaction on SQL, a Lua script on Redis.
+- `scheduler.tick()` checks once and returns the new tasks.
+  `pause(name)` / `resume(name)` stop and restart a schedule; `get`, `list`
+  and `delete` do the rest.
+- `run_scheduler(backend_or_session, tick=1.0, stop=event)` runs the loop
+  in a thread or process of its own. A failing tick is logged and retried.
+
+Intervals are fixed in seconds; there is no cron syntax. For "every day at
+03:00", use `every=timedelta(days=1)` with `start_at` at 03:00 UTC.
+
 ## Upgrading from 0.0.3
 
 0.1.0 adds a nullable `next_attempt_at` column to `task_queue`.
 `init_db()`, `create_backend(url)`, `backend.init()` and `shqaff init-db` add it
 to an existing table (`ALTER TABLE ... ADD COLUMN`); existing rows keep
 working. Run one of them once after upgrading, before workers start.
+
+The scheduler, which is not released yet, also needs a `task_schedule` table.
+The same calls create it.
 
 ## Command-Line Interface
 
@@ -285,6 +334,15 @@ shqaff update 1 --status done
 shqaff delete 1
 
 shqaff --database-url redis://localhost:6379/0 --redis-prefix jobs list
+
+# periodic tasks
+shqaff schedule add nightly --task-name etl --consumer radar --every 86400 \
+    --start-at 2026-01-01T03:00:00+00:00 --payload '{"region": "eu"}'
+shqaff schedule list
+shqaff schedule pause nightly
+shqaff schedule resume nightly
+shqaff schedule delete nightly
+shqaff scheduler            # run the scheduler (--tick 1.0, --once)
 ```
 
 The storage URL comes from `--database-url` (alias `--backend-url`), else

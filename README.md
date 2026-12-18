@@ -311,15 +311,22 @@ scheduler.run(tick=1.0)                # check once a second, until stopped
 Intervals are fixed in seconds; there is no cron syntax. For "every day at
 03:00", use `every=timedelta(days=1)` with `start_at` at 03:00 UTC.
 
-## Upgrading from 0.0.3
+## Upgrading
+
+### From 0.1.0 to 0.2.0
+
+0.2.0 adds the scheduler and its `task_schedule` table; `task_queue` is
+unchanged. `init_db()`, `create_backend(url)`, `backend.init()` and
+`shqaff init-db` create the table on an existing database. Run one of them
+once before you start a scheduler. Redis needs no migration.
+
+### From 0.0.3 to 0.1.0
 
 0.1.0 adds a nullable `next_attempt_at` column to `task_queue`.
-`init_db()`, `create_backend(url)`, `backend.init()` and `shqaff init-db` add it
-to an existing table (`ALTER TABLE ... ADD COLUMN`); existing rows keep
-working. Run one of them once after upgrading, before workers start.
-
-The scheduler, which is not released yet, also needs a `task_schedule` table.
-The same calls create it.
+The same calls add it to an existing table (`ALTER TABLE ... ADD COLUMN`);
+existing rows keep working. Run one of them once after upgrading, before
+workers start. Upgrading from 0.0.3 straight to 0.2.0 needs the same single
+call: it adds the column and creates the table.
 
 ## Command-Line Interface
 

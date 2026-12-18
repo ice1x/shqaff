@@ -37,8 +37,8 @@ def test_version_matches_pyproject():
     assert shqaff.__version__ == declared
 
 
-def test_version_is_0_1_0():
-    assert shqaff.__version__ == "0.1.0"
+def test_version_is_0_2_0():
+    assert shqaff.__version__ == "0.2.0"
 
 
 def test_scheduler_api_is_exported():

@@ -37,8 +37,8 @@ def test_version_matches_pyproject():
     assert shqaff.__version__ == declared
 
 
-def test_version_is_0_2_0():
-    assert shqaff.__version__ == "0.2.0"
+def test_version_is_0_2_1():
+    assert shqaff.__version__ == "0.2.1"
 
 
 def test_scheduler_api_is_exported():
@@ -52,3 +52,13 @@ def test_wheel_includes_the_scheduler_package():
     text = (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
     packages = re.search(r"^packages = \[(.*)\]", text, re.M).group(1)
     assert '"shqaff.scheduler"' in packages
+
+
+def test_package_author_is_ice1x():
+    import re
+    from pathlib import Path
+
+    pyproject = Path(__file__).resolve().parent.parent / "pyproject.toml"
+    authors = re.search(r"^authors = \[(.*?)\]", pyproject.read_text(), re.M | re.S)
+    assert authors, "no authors in pyproject.toml"
+    assert re.findall(r'name = "([^"]+)"', authors.group(1)) == ["ice1x"]

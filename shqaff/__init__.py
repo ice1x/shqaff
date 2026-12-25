@@ -22,7 +22,7 @@ from shqaff.scheduler import Schedule, Scheduler, create_scheduler, run_schedule
 from shqaff.status import TaskStatus
 from shqaff.task import Task
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = [
     "__version__",
